@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DonkeyCar 训练监控面板</title>
+
+  <!-- ===== 外部依赖 ===== -->
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+
+  <style>
+
+
+    /* ----- 全局重置 ----- */
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      background: #f0f2f5;
+      padding: 20px;
+      color: #333;
+      min-height: 100vh;
+    }
+
+    .container {
+      max-width: 1440px;
+      margin: 0 auto;
+    }
+
+    /* ----- 顶部导航栏 ----- */
+    .header {
+      background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+      color: white;
+      padding: 20px 30px;
+      border-radius: 12px;
+      margin-bottom: 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .header h1 {
+      font-size: 24px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .header h1 .badge {
+      font-size: 12px;
+      font-weight: 400;
+      background: rgba(255, 255, 255, 0.15);
+      padding: 2px 12px;
+      border-radius: 20px;
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 14px;
+    }
+
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+      margin-right: 6px;
+    }
+
+    .status-dot.connected {
+      background: #52c41a;
+      animation: pulse 1.5s ease-in-out infinite;
+    }
+
+    .status-dot.disconnected {
+      background: #ff4d4f;
+    }
+
+    .status-dot.waiting {
+      background: #faad14;
+      animation: pulse 1.5s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+
+      0%,
+      100% {
+        opacity: 1;
+        transform: scale(1);
+      }
+
+      50% {
+        opacity: 0.5;
+        transform: scale(0.8);
+      }
+    }
+
+    /* ----- 指标卡片 ----- */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .metric-card {
+      background: white;
+      border-radius: 10px;
+      padding: 16px 20px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+      transition: transform 0.2s, box-shadow 0.2s;
+    }
+
+    .metric-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
+    }
+
+    .metric-label {
+      font-size: 13px;
+      color: #8c8c8c;
+      margin-bottom: 4px;
+    }
+
+    .metric-value {
+      font-size: 24px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric-value .unit {
+      font-size: 13px;
+      font-weight: 400;
+      color: #8c8c8c;
+      margin-left: 2px;
+    }
+
+    .metric-value.color-loss {
+      color: #f56c6c;
+    }
+
+    .metric-value.color-val-loss {
+      color: #e6a23c;
+    }
+
+    .metric-value.color-lr {
+      color: #409eff;
+    }
+
+    .metric-value.color-epoch {
+      color: #67c23a;
+    }
+
+    .metric-value.color-batch {
+      color: #909399;
+    }
+
+    .metric-value.color-gpu {
+      color: #9b59b6;
+    }
+
+    /* ----- 图表卡片 ----- */
+    .charts-row {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+
+    .chart-card {
+      background: white;
+      border-radius: 10px;
+      padding: 18px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+    }
+
+    .chart-card .card-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: #1a1a2e;
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .chart-card .card-title .sub {
+      font-size: 12px;
+      font-weight: 400;
+      color: #8c8c8c;
+    }
+
+    .chart-container {
+      width: 100%;
+      height: 280px;
+    }
+
+    /* ----- 图像展示行 ----- */
+    .image-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+
+    .image-card {
+      background: white;
+      border-radius: 10px;
+      padding: 18px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+    }
+
+    .image-card .card-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: #1a1a2e;
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .image-wrapper {
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #fafafa;
+      border-radius: 6px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid #f0f0f0;
+    }
+
+    .image-wrapper img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+      display: block;
+    }
+
+    .image-wrapper .placeholder {
+      color: #bfbfbf;
+      font-size: 14px;
+      text-align: center;
+      padding: 20px;
+    }
+
+    .prediction-badge {
+      display: inline-block;
+      padding: 2px 14px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .prediction-badge.good {
+      background: #f0f9ff;
+      color: #409eff;
+    }
+
+    .prediction-badge.warning {
+      background: #fdf6ec;
+      color: #e6a23c;
+    }
+
+    .prediction-badge.error {
+      background: #fef0f0;
+      color: #f56c6c;
+    }
+
+    /* ----- 响应式 ----- */
+    @media (max-width: 1200px) {
+      .metrics-grid {
+        grid-template-columns: repeat(3, 1fr);
+      }
+
+      .charts-row {
+        grid-template-columns: 1fr;
+      }
+
+      .image-row {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .metrics-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+
+      .header {
+        flex-direction: column;
+        text-align: center;
+      }
+
+      .header-right {
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+
+      .metric-value {
+        font-size: 20px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <div class="container">
+
+    <!-- ============================================================
+        顶部导航
+        ============================================================ -->
+    <header class="header">
+      <h1>
+        DonkeyCar 训练监控
+        <span class="badge">MyTorch · ResNet18</span>
+      </h1>
+      <div class="header-right">
+        <span>
+          <span class="status-dot waiting" id="statusDot"></span>
+          <span id="statusText">等待连接...</span>
+        </span>
+        <span id="elapsedTime"> 00:00</span>
+        <span id="currentTime"> --:--:--</span>
+      </div>
+    </header>
+
+    <!-- ============================================================
+        指标卡片 (6个)
+        ============================================================ -->
+    <div class="metrics-grid">
+      <div class="metric-card">
+        <div class="metric-label">训练 Loss</div>
+        <div class="metric-value color-loss" id="trainLoss">--</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">验证 Loss</div>
+        <div class="metric-value color-val-loss" id="valLoss">--</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">学习率</div>
+        <div class="metric-value color-lr" id="lr">--</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Epoch</div>
+        <div class="metric-value color-epoch" id="epoch">-- / --</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Batch</div>
+        <div class="metric-value color-batch" id="batch">-- / --</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">GPU 利用率</div>
+        <div class="metric-value color-gpu" id="gpuUtil">--%</div>
+      </div>
+    </div>
+
+    <!-- ============================================================
+        图表行: Loss曲线 + 权重分布
+        ============================================================ -->
+    <div class="charts-row">
+      <div class="chart-card">
+        <div class="card-title">
+          训练 / 验证 Loss 曲线
+          <span class="sub">实时更新</span>
+        </div>
+        <div class="chart-container" id="lossChart"></div>
+      </div>
+      <div class="chart-card">
+        <div class="card-title">
+          权重分布
+          <span class="sub" id="weightLayerName">Conv1.weight</span>
+        </div>
+        <div class="chart-container" id="weightChart"></div>
+      </div>
+    </div>
+
+    <!-- ============================================================
+        图像行: 输入图像 + 梯度热力图
+        ============================================================ -->
+    <div class="image-row">
+      <div class="image-card">
+        <div class="card-title">
+          <span>当前输入图像</span>
+          <span>
+            <span class="prediction-badge good" id="predBadge">
+              预测: <span id="predValue">--</span>
+            </span>
+            <span style="margin-left:12px;font-size:13px;color:#8c8c8c;">
+              真实: <span id="trueValue">--</span>
+            </span>
+          </span>
+        </div>
+        <div class="image-wrapper" id="imageWrapper">
+          <div class="placeholder">
+            等待训练数据
+            <span style="font-size:12px;">每 50 个 batch 更新</span>
+          </div>
+        </div>
+      </div>
+      <div class="image-card">
+        <div class="card-title">
+          梯度热力图
+          <span class="sub" id="heatmapLayerName">Conv1.weight.grad</span>
+        </div>
+        <div class="chart-container" id="heatmapChart"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ================================================================
+    JavaScript
+    ================================================================ -->
+  <script>
+    // ================================================================
+    // 第一部分：后端连接配置
+    // ================================================================
+
+    const query = new URLSearchParams(window.location.search);
+    const sameOriginApi = window.location.protocol === 'http:' || window.location.protocol === 'https:'
+      ? window.location.origin
+      : 'http://127.0.0.1:8008';
+    const API_BASE = (query.get('api') || sameOriginApi).replace(/\/$/, '');
+    const STATE_URL = API_BASE + '/api/state';
+    const EVENTS_URL = API_BASE + '/api/events?replay=20';
+
+
+    // ================================================================
+    // 第二部分：ECharts 初始化（不需要后端）
+    // ================================================================
+
+    const lossChart = echarts.init(document.getElementById('lossChart'));
+    const weightChart = echarts.init(document.getElementById('weightChart'));
+    const heatmapChart = echarts.init(document.getElementById('heatmapChart'));
+
+    // ---- 2.1 Loss 曲线配置 ----
+    lossChart.setOption({
+      tooltip: {
+        trigger: 'axis',
+        formatter: function (params) {
+          let res = 'Epoch ' + params[0].axisValue + '<br/>';
+          params.forEach(function (p) {
+            res += p.marker + ' ' + p.seriesName + ': ' + p.value.toFixed(6) + '<br/>';
+          });
+          return res;
+        }
+      },
+      legend: {
+        data: ['Train Loss', 'Val Loss'],
+        right: 10,
+        top: 0
+      },
+      grid: {
+        left: 50,
+        right: 20,
+        bottom: 30,
+        top: 40
+      },
+      xAxis: {
+        type: 'category',
+        name: 'Epoch',
+        data: []
+      },
+      yAxis: {
+        type: 'value',
+        name: 'Loss',
+        min: 0
+      },
+      series: [{
+        name: 'Train Loss',
+        type: 'line',
+        smooth: true,
+        symbol: 'circle',
+        symbolSize: 4,
+        lineStyle: { width: 2, color: '#f56c6c' },
+        itemStyle: { color: '#f56c6c' },
+        data: []
+      }, {
+        name: 'Val Loss',
+        type: 'line',
+        smooth: true,
+        symbol: 'diamond',
+        symbolSize: 4,
+        lineStyle: { width: 2, color: '#e6a23c' },
+        itemStyle: { color: '#e6a23c' },
+        data: []
+      }]
+    });
+
+    // ---- 2.2 权重分布配置 ----
+    weightChart.setOption({
+      tooltip: {
+        trigger: 'axis',
+        formatter: function (params) {
+          var p = params[0];
+          return '范围: ' + p.axisValue + '<br/>权重数量: ' + p.value;
+        }
+      },
+      grid: {
+        left: 50,
+        right: 20,
+        bottom: 30,
+        top: 10
+      },
+      xAxis: {
+        type: 'category',
+        name: '权重值区间',
+        data: []
+      },
+      yAxis: {
+        type: 'value',
+        name: '数量'
+      },
+      series: [{
+        type: 'bar',
+        barWidth: '60%',
+        itemStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: '#409eff' },
+            { offset: 1, color: '#7c9bff' }
+          ])
+        },
+        data: []
+      }]
+    });
+
+    // ---- 2.3 热力图配置 ----
+    heatmapChart.setOption({
+      tooltip: {
+        position: 'top',
+        formatter: function (params) {
+          return '位置 (' + params.value[0] + ', ' + params.value[1] + ')<br/>梯度值: ' + params.value[2]
+            .toFixed(4);
+        }
+      },
+      grid: {
+        left: 30,
+        right: 10,
+        bottom: 30,
+        top: 10
+      },
+      xAxis: {
+        type: 'category',
+        data: [],
+        splitArea: { show: true }
+      },
+      yAxis: {
+        type: 'category',
+        data: [],
+        splitArea: { show: true }
+      },
+      visualMap: {
+        min: 0,
+        max: 0.5,
+        calculable: true,
+        orient: 'horizontal',
+        left: 'center',
+        bottom: 0,
+        inRange: {
+          color: ['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8',
+            '#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027'
+          ]
+        }
+      },
+      series: [{
+        name: '梯度',
+        type: 'heatmap',
+        data: [],
+        label: { show: false }
+      }]
+    });
+
+    // ---- 2.4 窗口自适应 ----
+    window.addEventListener('resize', function () {
+      lossChart.resize();
+      weightChart.resize();
+      heatmapChart.resize();
+    });
+
+
+    // ================================================================
+    // 第三部分：后端数据适配和 UI 更新
+    // ================================================================
+
+    function numberOrNull(value) {
+      if (value === undefined || value === null || value === '') return null;
+      var n = Number(value);
+      return Number.isFinite(n) ? n : null;
+    }
+
+    function formatNumber(value, digits) {
+      var n = numberOrNull(value);
+      return n === null ? '--' : n.toFixed(digits);
+    }
+
+    function formatPercent(value) {
+      var n = numberOrNull(value);
+      return n === null ? '--%' : Math.round(n) + '%';
+    }
+
+    function formatElapsed(seconds) {
+      var n = Math.max(0, Math.floor(numberOrNull(seconds) || 0));
+      var m = String(Math.floor(n / 60)).padStart(2, '0');
+      var s = String(n % 60).padStart(2, '0');
+      return ' ' + m + ':' + s;
+    }
+
+    function statusText(status) {
+      if (status === 'completed') return '已完成';
+      if (status === 'failed') return '训练失败';
+      if (status === 'waiting') return '等待训练数据';
+      if (status === 'validating') return '验证中';
+      if (status === 'training') return '训练中';
+      return status || '已连接';
+    }
+
+    function setStatus(status, connected) {
+      document.getElementById('statusText').textContent = statusText(status);
+      var dot = document.getElementById('statusDot');
+      if (!connected || status === 'failed') {
+        dot.className = 'status-dot disconnected';
+      } else if (status === 'waiting') {
+        dot.className = 'status-dot waiting';
+      } else {
+        dot.className = 'status-dot connected';
+      }
+    }
+
+    function getState(payload) {
+      return payload && payload.state ? payload.state : payload;
+    }
+
+    function lossPointLabel(point, index) {
+      if (point.epoch !== undefined && point.batch !== undefined) {
+        return point.epoch + '-' + point.batch;
+      }
+      if (point.step !== undefined) return String(point.step);
+      return String(index + 1);
+    }
+
+    function updateLossChart(history) {
+      if (!history || history.length === 0) return;
+      var labels = history.map(lossPointLabel);
+      var train = history.map(function (d) { return numberOrNull(d.train_loss); });
+      var val = history.map(function (d) { return numberOrNull(d.val_loss); });
+      lossChart.setOption({
+        xAxis: { data: labels },
+        series: [
+          { data: train },
+          { data: val }
+        ]
+      });
+    }
+
+    function updateWeightChart(histogram) {
+      if (!histogram || !histogram.counts || !histogram.edges) return;
+      var labels = histogram.edges.slice(0, -1).map(function (v, i) {
+        return Number(v).toFixed(2) + '~' + Number(histogram.edges[i + 1]).toFixed(2);
+      });
+      weightChart.setOption({
+        xAxis: { data: labels },
+        series: [{ data: histogram.counts }]
+      });
+      if (histogram.layer) {
+        document.getElementById('weightLayerName').textContent = histogram.layer;
+      }
+    }
+
+    function updateHeatmap(matrix) {
+      if (!matrix || !matrix.values) return;
+      var rows = matrix.rows || matrix.values.length;
+      var cols = matrix.cols || (matrix.values[0] ? matrix.values[0].length : 0);
+      var data = [];
+      var maxAbs = 0;
+      for (var r = 0; r < rows; r++) {
+        for (var c = 0; c < cols; c++) {
+          var value = numberOrNull(matrix.values[r] && matrix.values[r][c]) || 0;
+          maxAbs = Math.max(maxAbs, Math.abs(value));
+          data.push([c, r, value]);
+        }
+      }
+      heatmapChart.setOption({
+        xAxis: { data: Array.from({ length: cols }, function (_, i) { return i; }) },
+        yAxis: { data: Array.from({ length: rows }, function (_, i) { return i; }) },
+        visualMap: { min: -maxAbs, max: maxAbs || 1e-6 },
+        series: [{ data: data }]
+      });
+      if (matrix.layer) {
+        document.getElementById('heatmapLayerName').textContent = matrix.layer + '.grad';
+      }
+    }
+
+    function updateFrame(frame) {
+      if (!frame) return;
+      if (frame.prediction !== undefined) {
+        document.getElementById('predValue').textContent = formatNumber(frame.prediction, 4);
+      }
+      if (frame.target !== undefined) {
+        document.getElementById('trueValue').textContent = formatNumber(frame.target, 4);
+      }
+      if (frame.prediction !== undefined && frame.target !== undefined) {
+        var error = Math.abs(Number(frame.prediction) - Number(frame.target));
+        var badge = document.getElementById('predBadge');
+        if (error < 0.05) {
+          badge.className = 'prediction-badge good';
+        } else if (error < 0.15) {
+          badge.className = 'prediction-badge warning';
+        } else {
+          badge.className = 'prediction-badge error';
+        }
+      }
+      if (frame.image_b64) {
+        var format = frame.format || 'png';
+        if (frame.width && frame.height) {
+          document.getElementById('imageWrapper').style.aspectRatio = frame.width + ' / ' + frame.height;
+        }
+        document.getElementById('imageWrapper').innerHTML =
+          '<img src="data:image/' + format + ';base64,' + frame.image_b64 + '" alt="输入图像">';
+      }
+    }
+
+    function updateUI(payload) {
+      var data = getState(payload) || {};
+      document.getElementById('trainLoss').textContent = formatNumber(data.train_loss, 6);
+      document.getElementById('valLoss').textContent = formatNumber(data.val_loss, 6);
+      document.getElementById('lr').textContent = formatNumber(data.lr, 6);
+      document.getElementById('epoch').textContent =
+        data.epoch !== undefined ? data.epoch + ' / ' + (data.total_epochs || '?') : '-- / --';
+      document.getElementById('batch').textContent =
+        data.batch !== undefined ? data.batch + ' / ' + (data.total_batches || '?') : '-- / --';
+      document.getElementById('gpuUtil').textContent = formatPercent(data.gpu_utilization_percent);
+
+      updateLossChart(data.loss_history);
+      updateWeightChart(data.weight_histogram);
+      updateHeatmap(data.gradient_heatmap);
+      updateFrame(data.current_input);
+
+      if (data.elapsed_sec !== undefined) {
+        document.getElementById('elapsedTime').textContent = formatElapsed(data.elapsed_sec);
+      }
+      document.getElementById('currentTime').textContent = ' ' + new Date().toLocaleTimeString();
+      setStatus(data.status, true);
+    }
+
+
+    // ================================================================
+    // 第四部分：连接实时后端（REST 初始状态 + SSE 持续推送）
+    // ================================================================
+
+    var eventSource = null;
+    var reconnectTimer = null;
+
+    async function loadInitialState() {
+      var response = await fetch(STATE_URL, { cache: 'no-store' });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      updateUI(await response.json());
+    }
+
+    function connectEvents() {
+      if (eventSource) {
+        eventSource.close();
+      }
+      setStatus('waiting', true);
+      eventSource = new EventSource(EVENTS_URL);
+      eventSource.onopen = function () {
+        setStatus('waiting', true);
+      };
+      eventSource.onmessage = function (event) {
+        updateUI(JSON.parse(event.data));
+      };
+      ['start', 'batch', 'epoch', 'completed', 'failed'].forEach(function (name) {
+        eventSource.addEventListener(name, function (event) {
+          updateUI(JSON.parse(event.data));
+        });
+      });
+      eventSource.onerror = function () {
+        setStatus('后端连接中断', false);
+        eventSource.close();
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(connectEvents, 3000);
+      };
+    }
+
+    loadInitialState()
+      .catch(function (err) {
+        console.warn('初始状态加载失败:', err);
+        setStatus('等待后端', false);
+      })
+      .finally(connectEvents);
+
+    console.log('DonkeyCar 训练监控前端已连接后端:', API_BASE);
+  </script>
+
+</body>
+
+</html>
+```

@@ -3,3 +3,5 @@ opencv-python-headless
 pillow
 psutil
 matplotlib
+protobuf
+grpcio

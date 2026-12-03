@@ -1,0 +1,22 @@
+# E-06 DonkeyCar gRPC inference image.
+FROM python:3.9-slim
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1 \
+    MYTORCH_HEADLESS=1 \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    CUPY_ACCELERATORS=
+
+COPY deploy/docker/requirements-grpc.txt /app/requirements-grpc.txt
+RUN python -m pip install --no-cache-dir --disable-pip-version-check -r /app/requirements-grpc.txt
+
+COPY __init__.py /app/__init__.py
+COPY deploy /app/deploy
+COPY model /app/model
+COPY mytorch /app/mytorch
+
+EXPOSE 50051
+
+CMD ["python", "-m", "deploy.grpc.server", "--host", "0.0.0.0", "--port", "50051", "--allow-random-init", "--image-height", "120", "--image-width", "160"]

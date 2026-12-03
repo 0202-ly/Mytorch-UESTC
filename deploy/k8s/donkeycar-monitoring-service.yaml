@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mytorch-donkeycar-monitor
+  labels:
+    app: mytorch-uestc
+    component: donkeycar-monitor
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mytorch-uestc
+      component: donkeycar-monitor
+  template:
+    metadata:
+      labels:
+        app: mytorch-uestc
+        component: donkeycar-monitor
+    spec:
+      containers:
+        - name: monitor-backend
+          image: mytorch-donkeycar:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -m
+            - deploy.monitoring.server
+          args:
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8008"
+            - --results-root
+            - /outputs
+          env:
+            - name: MYTORCH_HEADLESS
+              value: "1"
+          ports:
+            - name: http
+              containerPort: 8008
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          volumeMounts:
+            - name: donkeycar-results
+              mountPath: /outputs
+      volumes:
+        - name: donkeycar-results
+          persistentVolumeClaim:
+            claimName: donkeycar-results-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mytorch-donkeycar-monitor
+  labels:
+    app: mytorch-uestc
+    component: donkeycar-monitor
+spec:
+  type: ClusterIP
+  selector:
+    app: mytorch-uestc
+    component: donkeycar-monitor
+  ports:
+    - name: http
+      port: 8008
+      targetPort: http

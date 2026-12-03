@@ -1,4 +1,5 @@
 import math
+import numpy as np
 from collections import defaultdict
 from collections import Counter
 from .tensor import Tensor
@@ -44,6 +45,96 @@ class SGD(Optimizer):
                 if group['weight_decay'] != 0:
                     d_param.add_(param,alpha=group['weight_decay'])
                 param.add_(d_param,alpha=-group['lr'])
+class MultiTensorFusedSGD(Optimizer):
+    """Multi-tensor SGD (no momentum) with safe, non-mutating decay by default.
+
+    Existing MyTorch SGD tries to call .add_() on .grad for nonzero decay;
+    since .grad is normally a NumPy/CuPy ndarray, that legacy path raises.
+    This implementation uses standard, non-mutating coupled weight decay.
+    The optional legacy_decay_mutates_grad=True explicitly enables the
+    previously intended gradient-mutation behavior, if required.
+
+    zero_grad() reuses existing gradient allocations whenever possible.
+    step(zero_grad=True) writes weights and zeros gradients in ONE CUDA launch.
+    Do not enable it if you intend to inspect raw gradients after step().
+    """
+    def __init__(self, params, lr=0.001, weight_decay=0.0,
+                 *, legacy_decay_mutates_grad=False):
+        if not math.isfinite(lr) or lr < 0:
+            raise ValueError('lr must be nonnegative and finite')
+        if not math.isfinite(weight_decay):
+            raise ValueError('weight_decay must be finite')
+        super().__init__(params, dict(lr=lr, weight_decay=weight_decay))
+        self.legacy_decay_mutates_grad = bool(legacy_decay_mutates_grad)
+        self._gpu_kernel = None
+
+    def _kernel(self):
+        if self._gpu_kernel is None:
+            from .cuda.multitensor_sgd import MultiTensorKernel
+            self._gpu_kernel = MultiTensorKernel()
+        return self._gpu_kernel
+
+    def _iterate_params(self):
+        seen = set()
+        for group in self.param_groups:
+            lr, wd = float(group['lr']), float(group['weight_decay'])
+            if not math.isfinite(lr) or lr < 0 or not math.isfinite(wd):
+                raise ValueError('Invalid optimizer group learning rate / weight decay')
+            for p in group['params']:
+                if not isinstance(p, Tensor):
+                    raise TypeError('Optimizer params must be MyTorch Tensor objects')
+                if id(p) in seen:
+                    raise ValueError('Parameter occurs in multiple optimizer groups')
+                seen.add(id(p))
+                if p.requires_grad and not p.is_leaf:
+                    raise RuntimeError('Cannot modify a non-leaf differentiable Tensor')
+                yield p, lr, wd
+
+    def step(self, *, zero_grad=False):
+        gpu_pairs = []
+        for p, lr, wd in self._iterate_params():
+            if p.grad is None:
+                continue
+            if p.device() == 'cuda':
+                gpu_pairs.append((p.data, p.grad, lr, wd))
+            else:
+                # Semantics match original SGD's order, no autograd graph recorded.
+                if wd:
+                    if self.legacy_decay_mutates_grad:
+                        p.grad += p.data * wd
+                        g = p.grad
+                    else:
+                        g = p.grad + p.data * wd
+                else:
+                    g = p.grad
+                np.add(p.data, g * (-lr), out=p.data)
+                if zero_grad:
+                    p.grad.fill(0)
+        if gpu_pairs:
+            self._kernel().launch(gpu_pairs, operation='step',
+                                  clear_after_step=zero_grad,
+                                  legacy_decay_mutates_grad=self.legacy_decay_mutates_grad)
+
+    def zero_grad(self, *, set_to_none=False):
+        gpu_pairs = []
+        for p, _, _ in self._iterate_params():
+            if set_to_none:
+                p.grad = None
+                continue
+            if p.device() == 'cuda':
+                import cupy as cp
+                if p.grad is None:
+                    # No extra zero-fill launch: fused zero kernel fills this buffer.
+                    p.grad = cp.empty_like(p.data)
+                gpu_pairs.append((p.data, p.grad, 0.0, 0.0))
+            else:
+                if p.grad is None:
+                    p.grad = np.zeros_like(p.data)
+                else:
+                    p.grad.fill(0)
+        if gpu_pairs:
+            self._kernel().launch(gpu_pairs, operation='zero')
+
 
 class Momentum(Optimizer):
     def __init__(self,params,lr=0.001,beta=0.9,weight_decay=0):
@@ -141,6 +232,66 @@ class Adam(Optimizer):
                 x= group['lr'] * (math.sqrt(bias_correction2) / bias_correction1)
                 std = sum.sqrt().add_(group['eps'])
                 param.addcdiv_(v, std, value=-x)
+
+
+
+class MultiTensorFusedAdam(Adam):
+    def __init__(self, params, lr=0.01, eps=1e-10, weight_decay=0.0,
+                 betas=(0.9, 0.999)):
+        if not (math.isfinite(lr) and lr >= 0 and
+                math.isfinite(eps) and eps > 0 and
+                math.isfinite(weight_decay) and
+                len(betas) == 2 and all(math.isfinite(x) and 0 <= x < 1 for x in betas)):
+            raise ValueError('Invalid Adam hyperparameters')
+        super().__init__(params, lr=lr, eps=eps,
+                         weight_decay=weight_decay, betas=betas)
+        self._adam_cuda_kernel = None
+
+    def _kernel(self):
+        if self._adam_cuda_kernel is None:
+            from .cuda.multitensor_adam import MultiTensorAdamKernel
+            self._adam_cuda_kernel = MultiTensorAdamKernel()
+        return self._adam_cuda_kernel
+
+    def step(self):
+        """One launch for all nonempty GPU FP32 parameter gradients."""
+        items = []
+        pending = []
+        seen = set()
+        for group in self.param_groups:
+            lr = float(group['lr'])
+            eps = float(group['eps'])
+            wd = float(group['weight_decay'])
+            b1, b2 = float(group['beta1']), float(group['beta2'])
+            if not (math.isfinite(lr) and lr >= 0 and math.isfinite(eps) and eps > 0
+                    and math.isfinite(wd) and 0 <= b1 < 1 and 0 <= b2 < 1):
+                raise ValueError('Invalid Adam param group hyperparameters')
+            for p in group['params']:
+                if not isinstance(p, Tensor):
+                    raise TypeError('Adam parameters must be MyTorch Tensor objects')
+                if id(p) in seen:
+                    raise ValueError('Duplicate parameter across optimizer groups')
+                seen.add(id(p))
+                if p.grad is None:
+                    continue  # original Adam also does NOT increment step here
+                if p.device() != 'cuda':
+                    raise TypeError('MultiTensorFusedAdam v1 requires CUDA FP32 params (FP32/FP64 grads)')
+                if p.requires_grad and not p.is_leaf:
+                    raise RuntimeError('Cannot update a non-leaf tensor in-place')
+                state = self.state[p]
+                t = int(state['step']) + 1
+                # Same bias-correction placement as current MyTorch.optim.Adam.
+                bc1 = 1.0 - b1 ** t
+                bc2 = 1.0 - b2 ** t
+                step_size = lr * math.sqrt(bc2) / bc1
+                # Original MyTorch: state['v'] is m, state['sum'] is v.
+                items.append((p.data, p.grad, state['v'].data, state['sum'].data,
+                              step_size, b1, b2, eps, wd))
+                pending.append((state, t))
+        if items:
+            self._kernel().launch(items)
+            for state, step in pending:
+                state['step'] = step
 
 
 

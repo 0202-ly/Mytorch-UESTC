@@ -1,0 +1,30 @@
+services:
+  donkeycar-grpc:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.grpc_py39
+    image: mytorch-donkeycar-grpc:latest
+    environment:
+      MYTORCH_HEADLESS: "1"
+      CUPY_ACCELERATORS: ""
+    ports:
+      - "${DONKEYCAR_GRPC_PORT:-50051}:50051"
+    volumes:
+      - ${DONKEYCAR_MODEL_ROOT:-../../results}:/outputs:ro
+    command:
+      - python
+      - -m
+      - deploy.grpc.server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "50051"
+      - --model-path
+      - ${DONKEYCAR_MODEL_PATH:-}
+      - --allow-random-init
+      - --image-height
+      - ${DONKEYCAR_IMAGE_HEIGHT:-120}
+      - --image-width
+      - ${DONKEYCAR_IMAGE_WIDTH:-160}
+      - --default-throttle
+      - ${DONKEYCAR_DEFAULT_THROTTLE:-0.2}

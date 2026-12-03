@@ -1,0 +1,22 @@
+services:
+  donkeycar-monitor:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.donkeycar
+    image: mytorch-donkeycar:latest
+    environment:
+      MYTORCH_HEADLESS: "1"
+    ports:
+      - "${DONKEYCAR_MONITOR_PORT:-8008}:8008"
+    volumes:
+      - ${DONKEYCAR_RESULTS_ROOT:-../../results}:/app/results
+    command:
+      - python
+      - -m
+      - deploy.monitoring.server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8008"
+      - --results-root
+      - /app/results

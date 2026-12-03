@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mytorch-donkeycar-grpc
+  labels:
+    app: mytorch-uestc
+    component: donkeycar-grpc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mytorch-uestc
+      component: donkeycar-grpc
+  template:
+    metadata:
+      labels:
+        app: mytorch-uestc
+        component: donkeycar-grpc
+    spec:
+      containers:
+        - name: grpc-server
+          image: mytorch-donkeycar:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -m
+            - deploy.grpc.server
+          args:
+            - --host
+            - 0.0.0.0
+            - --port
+            - "50051"
+            - --model-path
+            - "$(DONKEYCAR_MODEL_PATH)"
+            - --allow-random-init
+            - --image-height
+            - "$(DONKEYCAR_IMAGE_HEIGHT)"
+            - --image-width
+            - "$(DONKEYCAR_IMAGE_WIDTH)"
+            - --default-throttle
+            - "$(DONKEYCAR_DEFAULT_THROTTLE)"
+          env:
+            - name: MYTORCH_HEADLESS
+              value: "1"
+            - name: KMP_DUPLICATE_LIB_OK
+              value: "TRUE"
+            - name: OMP_NUM_THREADS
+              value: "1"
+            - name: MKL_NUM_THREADS
+              value: "1"
+            - name: CUPY_ACCELERATORS
+              value: ""
+            - name: DONKEYCAR_MODEL_PATH
+              value: ""
+            - name: DONKEYCAR_IMAGE_HEIGHT
+              value: "120"
+            - name: DONKEYCAR_IMAGE_WIDTH
+              value: "160"
+            - name: DONKEYCAR_DEFAULT_THROTTLE
+              value: "0.2"
+          ports:
+            - name: grpc
+              containerPort: 50051
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+          volumeMounts:
+            - name: donkeycar-results
+              mountPath: /outputs
+              readOnly: true
+      volumes:
+        - name: donkeycar-results
+          persistentVolumeClaim:
+            claimName: donkeycar-results-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mytorch-donkeycar-grpc
+  labels:
+    app: mytorch-uestc
+    component: donkeycar-grpc
+spec:
+  type: ClusterIP
+  selector:
+    app: mytorch-uestc
+    component: donkeycar-grpc
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: grpc

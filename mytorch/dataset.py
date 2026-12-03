@@ -1,8 +1,4 @@
 # 文件： mytorch/dataset.py
-try:
-    import cv2
-except ModuleNotFoundError:
-    cv2 = None
 import os
 import gzip
 import struct
@@ -10,7 +6,17 @@ import hashlib
 import urllib.request
 from urllib.error import URLError
 import numpy as np
+import csv
+import math
+import operator
+from pathlib import Path
+
 from .tensor import Tensor
+
+try:
+    import cv2
+except ModuleNotFoundError:
+    cv2 = None
 
 class Dataset:
     def __getitem__(self, item):
@@ -163,107 +169,193 @@ class MnistDataset(Dataset):
         return self.data.shape[0]
 
 
-def _resolve_list_path(data_root, list_path):
-    if os.path.isabs(list_path):
-        return list_path
-    candidate = os.path.join(data_root, list_path)
-    if os.path.exists(candidate):
-        return candidate
-    return list_path
+# Udacity behavioral-cloning dataset
+def _opencv():
+    if cv2 is None:
+        raise ModuleNotFoundError("DrivingLogDataset requires opencv-python")
+    return cv2
 
 
-class AutoDriveDataset(Dataset):
+def preprocess_driving_image(image, height=66, width=200):
+    """RGB uint8 HWC -> cropped/resized YUV float32 CHW in [-1, 1].
+
+    Use this same function for simulator inference. Input must be the original
+    camera image, not an already cropped, normalized or BGR image.
     """
-    适配 MyTorch 框架的自动驾驶数据集加载器
+    cv = _opencv()
+    if (not isinstance(image, np.ndarray) or image.ndim != 3
+            or image.shape[2] != 3 or image.dtype != np.uint8):
+        raise ValueError("Expected an RGB uint8 image with shape (H, W, 3)")
+    if image.shape[0] <= 85 or image.shape[1] == 0:
+        raise ValueError("Image must be taller than 85 pixels before cropping")
+    height, width = operator.index(height), operator.index(width)
+    if height <= 0 or width <= 0:
+        raise ValueError("height and width must be positive")
+    image = cv.resize(image[60:-25], (width, height), interpolation=cv.INTER_AREA)
+    image = cv.cvtColor(image, cv.COLOR_RGB2YUV)
+    image = image.astype(np.float32) / np.float32(127.5) - np.float32(1)
+    return np.ascontiguousarray(image.transpose(2, 0, 1))
+
+
+class DrivingLogDataset(Dataset):
+    """Read center/left/right/steering from driving_log.csv.
+
+    mode='train' enables augmentation with probability 0.6; mode='val' always
+    uses the center image without augmentation. Setting augment=False disables
+    training augmentation as well. `indices` are zero-based CSV data-row indices
+    (header excluded). Without indices this reads ALL rows, without splitting.
+
+    Each item is (CPU Tensor[3,H,W], CPU Tensor[1]), both float32 and without
+    gradients. Use MyTorch Dataloader to obtain [N,3,H,W] and [N,1].
     """
+    def __init__(self, data_root="data", mode="train", indices=None,
+                 csv_name="driving_log.csv", height=66, width=200,
+                 augment=True, augment_probability=0.6, seed=2026,
+                 check_files=True):
+        if mode not in ("train", "val"):
+            raise ValueError("mode must be 'train' or 'val'")
+        if not 0 <= augment_probability <= 1:
+            raise ValueError("augment_probability must be in [0, 1]")
+        self.height, self.width = operator.index(height), operator.index(width)
+        if self.height <= 0 or self.width <= 0:
+            raise ValueError("height and width must be positive")
+        self.data_root = Path(data_root).absolute()
+        self.csv_path = self.data_root / csv_name
+        self.mode = mode
+        self.augment = bool(augment) and mode == "train"
+        self.augment_probability = float(augment_probability)
+        self.seed = operator.index(seed)
+        self.set_epoch(0)
+        records = self._read_csv()
+        if indices is None:
+            indices = range(len(records))
+        self.indices = tuple(operator.index(i) for i in indices)
+        if not self.indices:
+            raise ValueError("Dataset selection is empty")
+        if len(set(self.indices)) != len(self.indices):
+            raise ValueError("Duplicate CSV row indices are not allowed")
+        if min(self.indices) < 0 or max(self.indices) >= len(records):
+            raise IndexError("CSV row index out of range")
+        self.records = tuple(records[i] for i in self.indices)
+        if check_files:
+            cameras = ("center", "left", "right") if self.augment else ("center",)
+            for index, row in zip(self.indices, self.records):
+                for camera in cameras:
+                    if not row[camera].is_file():
+                        raise FileNotFoundError(
+                            f"CSV row {index + 2}, {camera}: {row[camera]}")
 
-    def __init__(self, mode, transform=None, data_root="./", list_path=None):
+    def _image_path(self, value):
+        value = value.strip().replace("\\", "/")
+        if not value:
+            raise ValueError("Empty camera image path")
+        path = Path(value)
+        if not path.is_absolute():
+            path = self.data_root / path
+        if path.is_file():
+            return path
+        # Simulator logs may contain paths from the recording machine.
+        # Remap only paths containing an IMG component; don't silently replace
+        # unrelated missing relative paths with similarly named files.
+        if "img" in [part.lower() for part in value.split("/")[:-1]]:
+            relocated = self.data_root / "IMG" / value.rsplit("/", 1)[-1]
+            if relocated.is_file():
+                return relocated
+        return path
+
+    def _read_csv(self):
+        records = []
+        with self.csv_path.open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle, skipinitialspace=True)
+            if reader.fieldnames is None:
+                raise ValueError("CSV is empty")
+            reader.fieldnames = [name.strip() for name in reader.fieldnames]
+            required = {"center", "left", "right", "steering"}
+            if not required.issubset(reader.fieldnames):
+                raise ValueError("CSV requires center, left, right, steering columns")
+            for row in reader:
+                try:
+                    steering = float(row["steering"])
+                    if not math.isfinite(steering) or abs(steering) > np.finfo(np.float32).max:
+                        raise ValueError("steering must be finite float32")
+                    record = {camera: self._image_path(row[camera])
+                              for camera in ("center", "left", "right")}
+                    record["steering"] = steering
+                    records.append(record)
+                except (ValueError, TypeError, AttributeError) as exc:
+                    raise ValueError(f"Invalid CSV line {reader.line_num}: {exc}") from exc
+        if not records:
+            raise ValueError("CSV has no data rows")
+        return records
+
+    def set_epoch(self, epoch):
+        """Reset the local augmentation RNG reproducibly at each training epoch.
+
+        Dataloader shuffling uses NumPy's separate global RNG; seed that separately.
         """
-        :参数 mode: 'train' 或者 'val'
-        :参数 transform: 图像预处理函数
-        :参数 data_root: 数据集根目录，用于拼接完整路径
-        """
-        self.mode = mode.lower()
-        self.transform = transform
-        self.data_root = data_root
+        epoch = operator.index(epoch)
+        if epoch < 0 or self.seed < 0:
+            raise ValueError("seed and epoch must be nonnegative")
+        self.rng = np.random.default_rng(np.random.SeedSequence([self.seed, epoch]))
 
-        assert self.mode in {"train", "val"}
+    @staticmethod
+    def _read_rgb(path):
+        cv = _opencv()
+        # imdecode supports Windows paths containing non-ASCII characters.
+        image = cv.imdecode(np.fromfile(str(path), dtype=np.uint8), cv.IMREAD_COLOR)
+        if image is None:
+            raise ValueError(f"Cannot decode image: {path}")
+        return cv.cvtColor(image, cv.COLOR_BGR2RGB)
 
-        # 读取数据集列表文件信息
-        if list_path is None:
-            list_path = "train.txt" if self.mode == "train" else "val.txt"
-        file_path = _resolve_list_path(data_root, list_path)
-        self.list_path = file_path
+    def _augment(self, row):
+        cv = _opencv()
+        camera = ("left", "right", "center")[int(self.rng.integers(3))]
+        steering = row["steering"] + {"left": 0.2, "right": -0.2, "center": 0.0}[camera]
+        image = self._read_rgb(row[camera])
+        if self.rng.random() < 0.5:
+            image = cv.flip(image, 1)
+            steering = -steering
+        dx, dy = self.rng.uniform(-50, 50), self.rng.uniform(-5, 5)
+        steering += dx * 0.002
+        matrix = np.float32([[1, 0, dx], [0, 1, dy]])
+        image = cv.warpAffine(image, matrix, (image.shape[1], image.shape[0]))
+        hsv = cv.cvtColor(image, cv.COLOR_RGB2HSV)
+        # Clip before uint8 conversion to prevent bright pixels wrapping to black.
+        hsv[:, :, 2] = np.clip(hsv[:, :, 2].astype(np.float32)
+                               * self.rng.uniform(0.8, 1.2), 0, 255).astype(np.uint8)
+        return cv.cvtColor(hsv, cv.COLOR_HSV2RGB), steering
 
-        self.file_list = list()
-
-        # 检查文件是否存在
-        if not os.path.exists(file_path):
-            raise FileNotFoundError(f"找不到数据列表文件: {file_path}")
-
-        with open(file_path, "r") as f:
-            files = f.readlines()
-            for file in files:
-                line = file.strip()
-                if not line:
-                    continue
-                # 解析每一行: 图片路径 转向角
-                parts = line.split(" ")
-                img_path = parts[0]
-                steering = float(parts[1])
-
-                # 如果有油门值(throttle)，通常是第三列，可以按需添加
-                # throttle = float(parts[2]) if len(parts) > 2 else 0.0
-
-                self.file_list.append([img_path, steering])
-
-    def __getitem__(self, i):
-        if cv2 is None:
-            raise ModuleNotFoundError("AutoDriveDataset 需要安装 opencv-python")
-        """
-        :参数 i: 图像检索号
-        :返回: (图像Tensor, 标签Tensor)
-        """
-        # 1. 解析路径
-        img_rel_path = self.file_list[i][0]
-        # 拼接完整路径 (train.txt 里是相对路径)
-        full_img_path = os.path.join(self.data_root, img_rel_path)
-
-        # 2. 读取图像
-        img = cv2.imread(full_img_path)
-        if img is None:
-            raise ValueError(f"无法读取图像: {full_img_path}")
-
-        # BGR -> RGB
-        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-
-        # 3. 预处理
-        # 如果传入了外部 transform 函数则使用它，否则使用默认处理
-        if self.transform:
-            img = self.transform(img)
+    def __getitem__(self, index):
+        row = self.records[index]
+        if self.augment and self.rng.random() < self.augment_probability:
+            image, steering = self._augment(row)
         else:
-            # --- 关键适配 MyTorch ---
-            # OpenCV 读取的是 (H, W, C)，但在 mytorch.Conv2d 中我们需要 (C, H, W)
-            # 同时也需要将像素值从 0-255 归一化到 0-1
-
-            # Resize (可选，根据模型输入调整，LeNet通常比较小，DonkeyCar常用 (120, 160))
-            # img = cv2.resize(img, (160, 120))
-
-            # HWC -> CHW 并归一化
-            img = img.transpose(2, 0, 1).astype(np.float32) / 255.0
-
-        # 4. 处理标签 (转向值)
-        label_val = self.file_list[i][1]
-
-        # --- 修改 2: 包装为 MyTorch Tensor ---
-        # 图像 Tensor
-        img_tensor = Tensor(img)
-
-        # 标签 Tensor (形状为 (1,) 的向量，方便计算 MSELoss)
-        label_tensor = Tensor(np.array([label_val], dtype=np.float32))
-
-        return img_tensor, label_tensor
+            image, steering = self._read_rgb(row["center"]), row["steering"]
+        image = preprocess_driving_image(image, self.height, self.width)
+        return (Tensor(image, requires_grad=False),
+                Tensor(np.array([steering], dtype=np.float32), requires_grad=False))
 
     def __len__(self):
-        """返回: 图像总数"""
-        return len(self.file_list)
+        return len(self.records)
+
+
+def split_driving_log(data_root="data", val_fraction=0.2, gap=20, **kwargs):
+    """Split in CSV order: earlier rows train, final rows validate.
+
+    `gap` rows immediately BEFORE the validation boundary are excluded from
+    training. All three views of a row stay in the same partition. CSV must be
+    chronological; for multiple sessions choose explicit indices instead.
+    kwargs configure DrivingLogDataset (except mode and indices).
+    """
+    if not 0 < val_fraction < 1:
+        raise ValueError("val_fraction must be between 0 and 1")
+    gap = operator.index(gap)
+    if gap < 0:
+        raise ValueError("gap must be nonnegative")
+    full = DrivingLogDataset(data_root, mode="val", **kwargs)
+    cut = len(full) - math.ceil(len(full) * val_fraction)
+    if cut - gap <= 0:
+        raise ValueError("Not enough rows for the requested validation fraction and gap")
+    train = DrivingLogDataset(data_root, mode="train", indices=range(cut-gap), **kwargs)
+    val = DrivingLogDataset(data_root, mode="val", indices=range(cut, len(full)), **kwargs)
+    return train, val

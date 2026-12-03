@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mytorch-donkeycar-grpc-e07
+  labels:
+    app: mytorch-e07
+    component: donkeycar-grpc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mytorch-e07
+      component: donkeycar-grpc
+  template:
+    metadata:
+      labels:
+        app: mytorch-e07
+        component: donkeycar-grpc
+    spec:
+      containers:
+        - name: grpc-server
+          image: mytorch-donkeycar-grpc:e07
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -m
+            - deploy.grpc.server
+          args:
+            - --host
+            - 0.0.0.0
+            - --port
+            - "50051"
+            - --model-name
+            - e07_mytorch_resnet18
+            - --allow-random-init
+            - --image-height
+            - "120"
+            - --image-width
+            - "160"
+            - --default-throttle
+            - "0.2"
+            - --max-workers
+            - "2"
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: MYTORCH_HEADLESS
+              value: "1"
+            - name: OMP_NUM_THREADS
+              value: "1"
+            - name: MKL_NUM_THREADS
+              value: "1"
+            - name: CUPY_ACCELERATORS
+              value: ""
+          ports:
+            - name: grpc
+              containerPort: 50051
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mytorch-donkeycar-grpc-e07
+  labels:
+    app: mytorch-e07
+    component: donkeycar-grpc
+spec:
+  type: ClusterIP
+  selector:
+    app: mytorch-e07
+    component: donkeycar-grpc
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: grpc

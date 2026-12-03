@@ -15,7 +15,7 @@ from .loss import MSELoss,CrossEntropyLoss
 # 导入 Optimizer 基类和所有优化器
 from .optim import Optimizer, SGD, Momentum, Adagrad, Rmsprop, Adam
 from .dataloader import Dataloader
-from .dataset import Dataset
+from .dataset import Dataset, DrivingLogDataset, preprocess_driving_image, split_driving_log
 try:
     from .utils import make_dot
 except ModuleNotFoundError:
@@ -30,5 +30,6 @@ __all__ = [
     'MSELoss','CrossEntropyLoss',
     'Optimizer', 'SGD', 'Momentum', 'Adagrad', 'Rmsprop', 'Adam',
     'Dataset','Dataloader',
+    'DrivingLogDataset', 'preprocess_driving_image', 'split_driving_log',
     'make_dot'
 ]

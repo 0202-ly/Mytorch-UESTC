@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mytorch-donkeycar-grpc-trained
+  labels:
+    app: mytorch-donkeycar-grpc-trained
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mytorch-donkeycar-grpc-trained
+  template:
+    metadata:
+      labels:
+        app: mytorch-donkeycar-grpc-trained
+    spec:
+      containers:
+        - name: grpc-server
+          image: mytorch-donkeycar-grpc:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -m
+            - deploy.grpc.server
+          args:
+            - --host
+            - 0.0.0.0
+            - --port
+            - "50051"
+            - --model-path
+            - /models/resnet18_mytorch_jit_retrain/20260627_232957/best_mytorch_jit_state.pkl
+            - --model-name
+            - donkeycar_trained_resnet18
+            - --image-height
+            - "120"
+            - --image-width
+            - "160"
+            - --default-throttle
+            - "0.2"
+          env:
+            - name: MYTORCH_HEADLESS
+              value: "1"
+            - name: OMP_NUM_THREADS
+              value: "1"
+            - name: MKL_NUM_THREADS
+              value: "1"
+            - name: CUPY_ACCELERATORS
+              value: ""
+          ports:
+            - name: grpc
+              containerPort: 50051
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - name: model-results
+              mountPath: /models
+              readOnly: true
+      volumes:
+        - name: model-results
+          hostPath:
+            path: /models
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mytorch-donkeycar-grpc-trained
+  labels:
+    app: mytorch-donkeycar-grpc-trained
+spec:
+  type: ClusterIP
+  selector:
+    app: mytorch-donkeycar-grpc-trained
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: grpc

@@ -4,13 +4,10 @@ import json
 import os
 from datetime import datetime
 from .tensor import Tensor
-# 引用我们在 function.py 里定义的算子 (确保你的 function.py 中有这些算子)
 from .function import (
     Add, MatMul, Conv2dOp, ConvTranspose2dOp, MaxPoolOp, MinPoolOp, AvgPoolOp, ReshapeOp,
     ReLU as ReLU_Op, ELU as ELU_Op, Sigmoid as Sigmoid_Op,
     LogSoftmaxOp, NLLLossOp, BatchNorm2dOp, 
-    FusedMSELossOp, FusedBatchNormReLUOp, FusedAddReLUOp, FusedCrossEntropyLossOp, FusedLinearReLUOp,FusedConv2dReLUOp,FusedConvBNReLUOp,
-    FusedConvBNAddReLUOp,FusedBatchNormAddReLUOp
 )
 
 def _to_2tuple(value):
@@ -91,6 +88,40 @@ class Module:
                         item.training = training
                         item._apply_mode(training)
 
+    def set_im2col_backend(self, backend):
+        if backend not in ("cupy", "cuda"):
+            raise ValueError(f"不支持的 im2col 后端: {backend}")
+
+        visited = set()
+        count = 0
+
+        def walk(obj):
+            nonlocal count
+
+            if isinstance(obj, Module):
+                if id(obj) in visited:
+                    return
+
+                visited.add(id(obj))
+
+                if isinstance(obj, Conv2d):
+                    obj.im2col_backend = backend
+                    count += 1
+
+                for value in obj.__dict__.values():
+                    walk(value)
+
+            elif isinstance(obj, (list, tuple)):
+                for item in obj:
+                    walk(item)
+
+            elif isinstance(obj, dict):
+                for item in obj.values():
+                    walk(item)
+
+        walk(self)
+        return count
+
     def __call__(self, *args, **kwargs):
         return self.forward(*args, **kwargs)
 
@@ -132,6 +163,18 @@ class Module:
 
         collect(self)
         return params
+
+    def named_parameters(self, prefix=''):
+        """
+        返回模型中所有可训练参数及其名称。
+
+        Returns:
+            List[Tuple[str, Tensor]]
+        """
+        return self.named_tensors(
+            include_buffers=False,
+            prefix=prefix
+        )
 
     # ==========================================================
     # 新增：named_tensors - 递归遍历所有 Tensor（包括参数和buffer）
@@ -337,7 +380,7 @@ class Module:
         with open(json_path, 'w', encoding='utf-8') as f:
             json.dump(json_data, f, indent=2, ensure_ascii=False)
         
-        print(f"✅ 模型状态已保存:")
+        print("Model state saved:")
         print(f"   JSON: {json_path}")
         print(f"   NPZ:  {npz_path}")
         print(f"   Tensors: {len(state)}")
@@ -398,7 +441,7 @@ class Module:
         # 加载到模型
         loaded_count = self.load_state_dict(state, strict=strict)
         
-        print(f"✅ 模型状态已加载:")
+        print("Model state loaded:")
         print(f"   JSON: {json_path}")
         print(f"   NPZ:  {npz_path}")
         print(f"   Loaded tensors: {loaded_count}")
@@ -522,8 +565,8 @@ class Linear(Module):
             np.zeros((1, out_features), dtype=np.float32),
             requires_grad=True
         )
-    def forward(self, x):
-        return Add()(MatMul()(x, self.weight), self.bias)
+    def forward(self, x,backend="cupy"):
+        return Add()(MatMul()(x, self.weight,backend=backend), self.bias)
 
 
 # ==========================================================
@@ -545,7 +588,8 @@ class Conv2d(Module):
         self.padding = _to_2tuple(padding)
         self.dilation = _to_2tuple(dilation)
         self.groups = groups
-
+        self.im2col_backend="cupy"
+        self.col2im_backend="cupy"
         kh, kw = self.kernel_size
         
         # He 初始化 (针对 ReLU 优化)
@@ -566,8 +610,16 @@ class Conv2d(Module):
             requires_grad=True
         )
 
-    def forward(self, x):
-        return Conv2dOp()(x, self.weight, self.bias, self.stride, self.padding, self.dilation, self.groups)
+    def forward(self, x, backend="cupy", im2col_backend=None, col2im_backend=None):
+        selected_im2col = (
+            self.im2col_backend if im2col_backend is None else im2col_backend
+        )        
+        selected_col2im = (self.col2im_backend if col2im_backend is None
+                            else col2im_backend)
+        return Conv2dOp()(x, self.weight, self.bias, self.stride, self.padding,
+                          self.dilation, self.groups, backend=backend,
+                          im2col_backend=selected_im2col,
+                          col2im_backend=selected_col2im)
 
 
 class GroupConv2d(Conv2d):
@@ -690,8 +742,17 @@ class Flatten(Module):
 # ==========================================================
 
 class ReLU(Module):
+    def __init__(self, backward_backend="cupy"):
+        super().__init__()
+        if backward_backend not in ("cupy", "cuda"):
+            raise ValueError(f"Unsupported ReLU backward backend: {backward_backend}")
+        self.backward_backend = backward_backend
+
     def forward(self, x):
-        return ReLU_Op()(x)
+        op = ReLU_Op()
+        op.relu_backward_backend = self.backward_backend
+        return op(x)
+
 class Identity(Module):
     def forward(self, x):
         return x
@@ -708,20 +769,18 @@ class Sigmoid(Module):
         return Sigmoid_Op()(x)
 
 
-# ==========================================================
-# 池化层
-# ==========================================================
 
 class MaxPool(Module):
     def __init__(self, kernel_size, stride=None, padding=0):
         super().__init__()
+        self.pool_backend = "cupy"
         self.kernel_size = _to_2tuple(kernel_size)
-        # 如果没有指定 stride，默认等于 kernel_size
         self.stride = _to_2tuple(stride if stride is not None else kernel_size)
         self.padding = _to_2tuple(padding)
 
-    def forward(self, x):
-        return MaxPoolOp()(x, self.kernel_size, self.stride, self.padding)
+    def forward(self, x,backend=None):
+        selected=(self.pool_backend if backend is None else backend)
+        return MaxPoolOp()(x, self.kernel_size, self.stride, self.padding,backend=selected)
 
 
 class AvgPool(Module):
@@ -756,8 +815,22 @@ class AdaptiveAvgPool2d(Module):
         super().__init__()
         # 统一转换为 (H, W) 元组，支持单整数输入 
         self.output_size = _to_2tuple(output_size)
-
+        self.pool_backend = "cupy"
     def forward(self, x):
+
+        if self.pool_backend == "cuda":
+            if self.output_size != (1, 1):
+                raise NotImplementedError(
+                    "CUDA GlobalAvgPool only supports output_size=(1,1)"
+                )
+
+            from .cuda.global_avgpool_cuda import GlobalAvgPool2dOp
+            return GlobalAvgPool2dOp()(x)
+
+        if self.pool_backend != "cupy":
+            raise ValueError(
+                f"Unsupported AdaptiveAvgPool backend: {self.pool_backend}"
+            )
         # 获取输入张量的形状 (N, C, H, W)
         _, _, ih, iw = x.shape()
         oh, ow = self.output_size
@@ -782,12 +855,12 @@ class BatchNorm2d(Module):
     二维批量归一化层 (主要配合卷积层使用)
     在组装 ResNet 等现代视觉网络时是必备组件。
     """
-    def __init__(self, num_features, eps=1e-5, momentum=0.1):
+    def __init__(self, num_features, eps=1e-5, momentum=0.1,backend="cupy",):
         super().__init__()
         self.num_features = num_features
         self.eps = eps
         self.momentum = momentum
-        
+        self.backend = backend
         # 将权重 (gamma) 和偏置 (beta) 用 Tensor 包装，形状设为 (1, C, 1, 1)，以支持 4D 张量广播计算。
         self.weight = Tensor(
             np.ones((1, num_features, 1, 1), dtype=np.float32),
@@ -809,305 +882,8 @@ class BatchNorm2d(Module):
             requires_grad=False
         )
     def forward(self, x):
-        # 将当前的 training 模式传入底层 Op 中，如果在 eval 模式下会自动使用全局 mean/var
-        return BatchNorm2dOp(momentum=self.momentum, eps=self.eps, is_train=self.training)(
+
+        return BatchNorm2dOp(momentum=self.momentum, eps=self.eps, is_train=self.training,backend=self.backend)(
             x, self.weight, self.bias, self.running_mean, self.running_var
         )
 
-class FusedBatchNormReLU(Module):
-    """
-    训练阶段使用的 BatchNorm2d + ReLU 融合模块。
-
-    它复用原 BatchNorm2d 的参数和 running_mean/running_var。
-    """
-    def __init__(self, bn: BatchNorm2d):
-        super().__init__()
-
-        self.num_features = bn.num_features
-        self.eps = bn.eps
-        self.momentum = bn.momentum
-
-        # 直接复用原 BN 的 Tensor，保证 optimizer 仍然能更新同一份参数
-        self.weight = bn.weight
-        self.bias = bn.bias
-        self.running_mean = bn.running_mean
-        self.running_var = bn.running_var
-
-        self.training = bn.training
-
-    def forward(self, x):
-        return FusedBatchNormReLUOp(
-            momentum=self.momentum,
-            eps=self.eps,
-            is_train=self.training
-        )(
-            x,
-            self.weight,
-            self.bias,
-            self.running_mean,
-            self.running_var
-        )
-
-class FusedAddReLU(Module):
-    """
-    Module 包装版 Add + ReLU。
-
-    用法：
-        out = self.add_relu(out, identity)
-    """
-
-    def forward(self, x1, x2):
-        return FusedAddReLUOp()(x1, x2)
-
-class FusedLinearReLU(Module):
-    """
-    Linear + ReLU 融合模块。
-
-    用法:
-        self.fc_relu = FusedLinearReLU(in_features, out_features)
-
-    或者从已有 Linear 创建:
-        self.fc_relu = FusedLinearReLU.from_linear(old_linear)
-    """
-
-    def __init__(self, in_features, out_features):
-        super().__init__()
-
-        limit = np.sqrt(6 / (in_features + out_features))
-
-        self.weight = Tensor(
-            np.random.uniform(
-                -limit,
-                limit,
-                (in_features, out_features)
-            ).astype(np.float32),
-            requires_grad=True
-        )
-
-        self.bias = Tensor(
-            np.zeros((1, out_features), dtype=np.float32),
-            requires_grad=True
-        )
-
-    @classmethod
-    def from_linear(cls, linear):
-        """
-        复用已有 Linear 的 weight / bias。
-        这样 optimizer 仍然能拿到同一份参数 Tensor。
-        """
-        in_features = linear.weight.shape()[0]
-        out_features = linear.weight.shape()[1]
-
-        obj = cls(in_features, out_features)
-        obj.weight = linear.weight
-        obj.bias = linear.bias
-
-        return obj
-
-    def forward(self, x):
-        return FusedLinearReLUOp()(x, self.weight, self.bias)
-    
-class FusedBatchNormAddReLU(Module):
-    """
-    训练态 BatchNorm2d + residual Add + ReLU 融合模块。
-
-    用于 ResNet BasicBlock:
-        conv2 -> bn2 -> add(identity) -> relu2
-
-    它复用原 BatchNorm2d 的 weight / bias / running_mean / running_var。
-    """
-    def __init__(self, bn: BatchNorm2d):
-        super().__init__()
-
-        self.num_features = bn.num_features
-        self.eps = bn.eps
-        self.momentum = bn.momentum
-
-        self.weight = bn.weight
-        self.bias = bn.bias
-        self.running_mean = bn.running_mean
-        self.running_var = bn.running_var
-
-        self.training = bn.training
-
-    def forward(self, x, identity):
-        return FusedBatchNormAddReLUOp(
-            momentum=self.momentum,
-            eps=self.eps,
-            is_train=self.training
-        )(
-            x,
-            identity,
-            self.weight,
-            self.bias,
-            self.running_mean,
-            self.running_var
-        )
-    
-class FusedConv2dReLU(Conv2d):
-    """
-    Module 包装版 Conv2d + ReLU 静态融合层。
-
-    注意：
-    - 它继承 Conv2d，复用原来的 weight / bias。
-    - forward 调用 FusedConv2dReLUOp。
-    - 内部卷积仍然使用 im2col + einsum。
-    """
-
-    @classmethod
-    def from_conv2d(cls, conv):
-        obj = cls(
-            in_channels=conv.in_channels,
-            out_channels=conv.out_channels,
-            kernel_size=conv.kernel_size,
-            stride=conv.stride,
-            padding=conv.padding,
-            dilation=conv.dilation,
-            groups=conv.groups
-        )
-
-        obj.weight = conv.weight
-        obj.bias = conv.bias
-
-        return obj
-
-    def forward(self, x):
-        return FusedConv2dReLUOp()(
-            x,
-            self.weight,
-            self.bias,
-            self.stride,
-            self.padding,
-            self.dilation,
-            self.groups
-        )
-    
-class FusedConvBNReLU(Module):
-    """
-    Module 包装版 Conv2d + BatchNorm2d + ReLU。
-
-    复用原 Conv2d 的 weight/bias。
-    复用原 BatchNorm2d 的 gamma/beta/running_mean/running_var。
-    """
-
-    def __init__(self, conv: Conv2d, bn: BatchNorm2d):
-        super().__init__()
-
-        if not isinstance(conv, Conv2d):
-            raise TypeError(f"conv must be Conv2d, got {type(conv)}")
-
-        if not isinstance(bn, BatchNorm2d):
-            raise TypeError(f"bn must be BatchNorm2d, got {type(bn)}")
-
-        if conv.out_channels != bn.num_features:
-            raise ValueError(
-                f"conv.out_channels must equal bn.num_features, "
-                f"got {conv.out_channels} vs {bn.num_features}"
-            )
-
-        self.in_channels = conv.in_channels
-        self.out_channels = conv.out_channels
-        self.kernel_size = conv.kernel_size
-        self.stride = conv.stride
-        self.padding = conv.padding
-        self.dilation = conv.dilation
-        self.groups = conv.groups
-
-        self.weight = conv.weight
-        self.bias = conv.bias
-
-        self.num_features = bn.num_features
-        self.eps = bn.eps
-        self.momentum = bn.momentum
-
-        self.bn_weight = bn.weight
-        self.bn_bias = bn.bias
-        self.running_mean = bn.running_mean
-        self.running_var = bn.running_var
-
-        self.training = bn.training
-
-    def forward(self, x):
-        return FusedConvBNReLUOp(
-            momentum=self.momentum,
-            eps=self.eps,
-            is_train=self.training,
-        )(
-            x,
-            self.weight,
-            self.bias,
-            self.bn_weight,
-            self.bn_bias,
-            self.running_mean,
-            self.running_var,
-            self.stride,
-            self.padding,
-            self.dilation,
-            self.groups,
-        )
-
-
-class FusedConvBNAddReLU(Module):
-    """
-    Module 包装版 Conv2d + BatchNorm2d + Add(identity) + ReLU。
-
-    用于 ResNet BasicBlock 第二个分支：
-        conv2 -> bn2 -> add(identity) -> relu2
-    """
-
-    def __init__(self, conv: Conv2d, bn: BatchNorm2d):
-        super().__init__()
-
-        if not isinstance(conv, Conv2d):
-            raise TypeError(f"conv must be Conv2d, got {type(conv)}")
-
-        if not isinstance(bn, BatchNorm2d):
-            raise TypeError(f"bn must be BatchNorm2d, got {type(bn)}")
-
-        if conv.out_channels != bn.num_features:
-            raise ValueError(
-                f"conv.out_channels must equal bn.num_features, "
-                f"got {conv.out_channels} vs {bn.num_features}"
-            )
-
-        self.in_channels = conv.in_channels
-        self.out_channels = conv.out_channels
-        self.kernel_size = conv.kernel_size
-        self.stride = conv.stride
-        self.padding = conv.padding
-        self.dilation = conv.dilation
-        self.groups = conv.groups
-
-        self.weight = conv.weight
-        self.bias = conv.bias
-
-        self.num_features = bn.num_features
-        self.eps = bn.eps
-        self.momentum = bn.momentum
-
-        self.bn_weight = bn.weight
-        self.bn_bias = bn.bias
-        self.running_mean = bn.running_mean
-        self.running_var = bn.running_var
-
-        self.training = bn.training
-
-    def forward(self, x, identity):
-        return FusedConvBNAddReLUOp(
-            momentum=self.momentum,
-            eps=self.eps,
-            is_train=self.training,
-        )(
-            x,
-            identity,
-            self.weight,
-            self.bias,
-            self.bn_weight,
-            self.bn_bias,
-            self.running_mean,
-            self.running_var,
-            self.stride,
-            self.padding,
-            self.dilation,
-            self.groups,
-        )

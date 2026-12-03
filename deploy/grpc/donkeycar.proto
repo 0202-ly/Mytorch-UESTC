@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package donkeycar;
+
+service DonkeyCarInference {
+  rpc Health(HealthRequest) returns (HealthReply);
+  rpc Predict(PredictRequest) returns (PredictReply);
+  rpc BatchPredict(BatchPredictRequest) returns (BatchPredictReply);
+}
+
+message HealthRequest {}
+
+message HealthReply {
+  bool ready = 1;
+  string model_name = 2;
+  string model_path = 3;
+  string device = 4;
+  string version = 5;
+  string detail = 6;
+}
+
+message ImageTensor {
+  bytes image_bytes = 1;
+  string image_format = 2;
+  int32 height = 3;
+  int32 width = 4;
+  int32 channels = 5;
+  repeated float values = 6;
+  string layout = 7;
+}
+
+message PredictRequest {
+  ImageTensor image = 1;
+  float throttle_hint = 2;
+  string request_id = 3;
+}
+
+message PredictReply {
+  float steering = 1;
+  float throttle = 2;
+  float raw_steering = 3;
+  string model_name = 4;
+  double latency_ms = 5;
+  string request_id = 6;
+}
+
+message BatchPredictRequest {
+  repeated PredictRequest requests = 1;
+}
+
+message BatchPredictReply {
+  repeated PredictReply replies = 1;
+}

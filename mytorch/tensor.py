@@ -271,15 +271,14 @@ class Tensor:
             if isinstance(node, Tensor) and node.requires_grad:
                 if node.grad is None:
                     # 使用 node.xp 确保梯度在正确的设备上
-                    node.grad = node.xp.zeros_like(node.data, dtype=np.float64)
+                    node.grad = node.xp.zeros_like(node.data)
             elif not isinstance(node, Tensor):
                 if node.data is not None:
                     # Op 的梯度是其中间结果的梯度
-                    node.grad = node.xp.zeros_like(node.data, dtype=np.float64)
+                    node.grad = node.xp.zeros_like(node.data)
 
-        # 3. 设置最终节点（损失节点）的梯度为 1
-        # 修正：创建位于正确设备上的 1.0
-        self.grad = self.xp.array(1.0).reshape(self.data.shape)
+
+        self.grad = self.xp.ones_like(self.data)
 
         # 4. 按拓扑排序的【逆序】执行每个节点的 backward 方法
         for v in reversed(topo):
